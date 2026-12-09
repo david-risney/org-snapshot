@@ -1,0 +1,5 @@
+node_modules/
+org-snapshot-output/
+org-snapshot.config.json
+.env
+.env.*

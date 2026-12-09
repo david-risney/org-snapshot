@@ -1,0 +1,9 @@
+{
+  "name": "org-snapshot",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "bin": { "org-snapshot": "cli.js" },
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" }
+}

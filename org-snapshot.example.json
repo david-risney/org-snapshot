@@ -1,0 +1,21 @@
+{
+  "snapshot": {
+    "tenantId": "example.com",
+    "directory": "org-snapshot-output",
+    "name": "org-snapshot-{timestamp}.json"
+  },
+  "auth": {
+    "mode": "auto",
+    "tokenEnv": "ORG_SNAPSHOT_GRAPH_TOKEN"
+  },
+  "report": {
+    "directory": "org-snapshot-output",
+    "name": "org-report-{timestamp}.md",
+    "format": "auto",
+    "groupChanges": true
+  },
+  "network": {
+    "concurrency": 20,
+    "batchConcurrency": 1
+  }
+}
