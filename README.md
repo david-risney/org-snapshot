@@ -57,3 +57,12 @@ Run `node .\cli.js config --help` for setting names and defaults, or `node .\cli
 ## Tests
 
 Run `npm test`. The suite uses synthetic data and mocked Graph responses; no Azure login is needed.
+
+## GitHub Copilot CLI plugin
+
+```powershell
+copilot plugin marketplace add david-risney/org-snapshot
+copilot plugin install org-snapshot@org-snapshot
+```
+
+The plugin bundles the CLI and the `org-snapshot` skill. In a new Copilot CLI session, ask it to compare existing snapshots or collect a new one. Node.js 22+ is still required.

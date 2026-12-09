@@ -1,0 +1,14 @@
+{
+  "name": "org-snapshot",
+  "owner": {
+    "name": "david-risney"
+  },
+  "plugins": [
+    {
+      "name": "org-snapshot",
+      "description": "Capture and compare Microsoft Entra reporting-tree snapshots.",
+      "version": "0.3.0",
+      "source": "."
+    }
+  ]
+}

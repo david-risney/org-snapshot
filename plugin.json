@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "org-snapshot",
+  "version": "0.3.0",
+  "description": "Capture and compare Microsoft Entra reporting-tree snapshots.",
+  "repository": "https://github.com/david-risney/org-snapshot"
+}
