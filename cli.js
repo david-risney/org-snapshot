@@ -4,10 +4,10 @@ import { realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { fileStamp, InvalidJsonError, outputDirectory, publish, readJson } from './artifact-files.js';
 import { compareSnapshots, renderReport } from './compare.js';
 import {
-  configLayer, configOverride, defaultOutputDirectory, fileStamp, mergeConfig, normalizeConfig, normalizeFormat, outputDirectory,
-  publish, readJson, renderName, renderReportName,
+  configLayer, configOverride, defaultOutputDirectory, mergeConfig, normalizeConfig, normalizeFormat, renderName, renderReportName,
 } from './config.js';
 import { collectPeople } from './graph.js';
 import { validateSnapshot } from './snapshot.js';
@@ -160,13 +160,20 @@ async function loadState(path) {
   return validateSnapshot(await readJson(path), path);
 }
 
-async function latestSnapshots(folder) {
+async function latestSnapshots(folder, log) {
   const entries = (await readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
   const latest = [];
   for (const entry of entries) {
     if (!entry.isFile() || extname(entry.name).toLowerCase() !== '.json') continue;
     const path = join(folder, entry.name);
-    const raw = await readJson(path);
+    let raw;
+    try {
+      raw = await readJson(path);
+    } catch (error) {
+      if (!(error instanceof InvalidJsonError)) throw error;
+      log(`org-snapshot: Skipping malformed JSON file: ${path}`);
+      continue;
+    }
     if (raw?.status !== 'complete' || (!Object.hasOwn(raw, 'config') && !Object.hasOwn(raw, 'people'))) continue;
     const snapshot = validateSnapshot(raw, path);
     if (latest.some(({ capturedAt }) => capturedAt === snapshot.capturedAt)) continue;
@@ -251,7 +258,7 @@ export async function main(args, {
     return outputDirectory(directory, 'snapshot', baseDir);
   };
   const [before, after] = positionals.length === 2 ? await Promise.all(positionals.map(loadState))
-    : await latestSnapshots(positionals.length ? resolve(positionals[0]) : findFolder());
+    : await latestSnapshots(positionals.length ? resolve(positionals[0]) : findFolder(), log);
   const config = normalizeConfig(applyConfigLayers(layers.filter(({ implicit }) => !implicit), after.config), baseDir);
   const { format, groupChanges: grouping } = config.report;
   const changes = compareSnapshots(before, after, grouping);
@@ -261,12 +268,18 @@ export async function main(args, {
   return print(await publish(config.report.directory, name, renderReport(before, after, changes, version, grouping, format)));
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  await run();
-} else if (process.argv[1] && realpathSync.native(resolve(process.argv[1]), { throwIfNoEntry: false })
-    && pathToFileURL(realpathSync.native(resolve(process.argv[1]))).href === import.meta.url) {
-  await run();
+function isEntryPoint(path) {
+  if (!path) return false;
+  if (pathToFileURL(resolve(path)).href === import.meta.url) return true;
+  try {
+    return pathToFileURL(realpathSync.native(path)).href === import.meta.url;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    return false;
+  }
 }
+
+if (isEntryPoint(process.argv[1])) await run();
 
 async function run() {
   try {

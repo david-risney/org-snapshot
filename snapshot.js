@@ -1,9 +1,9 @@
 import { isId, isTime, normalizeConfig } from './config.js';
-import { isNonPersonReportType, personFields, userObjectType } from './graph.js';
+import { hasProfileFields, isNonPersonReportType, pickProfileFields, userObjectType } from './directory-profile.js';
 
 function profileFields(raw) {
   return {
-    ...Object.fromEntries(personFields.map((field) => [field, raw[field]])),
+    ...pickProfileFields(raw),
     ...(raw.email !== undefined ? { email: raw.email } : {}),
   };
 }
@@ -33,7 +33,7 @@ export function validateSnapshot(state, source) {
         || (raw.type !== undefined && raw.type !== userObjectType)
         || typeof raw.displayName !== 'string' || !raw.displayName.trim()
         || !validEmail(raw.email)
-        || !personFields.every((field) => raw[field] === null || typeof raw[field] === 'string')) {
+        || !hasProfileFields(raw)) {
       fail('invalid person entry');
     }
     const id = raw.id.toLowerCase();
@@ -59,7 +59,7 @@ export function validateSnapshot(state, source) {
   const directoryObjects = rawObjects.map((raw) => {
     if (!isId(raw?.id) || !isId(raw.managerId) || !isNonPersonReportType(raw.type)
         || !validEmail(raw.email)
-        || !personFields.every((field) => raw[field] === null || typeof raw[field] === 'string')) {
+        || !hasProfileFields(raw)) {
       fail('invalid directory object entry');
     }
     const id = raw.id.toLowerCase();

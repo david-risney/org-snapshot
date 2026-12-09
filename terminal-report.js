@@ -81,7 +81,7 @@ export function renderTerminalReport(metadata, sections, format, columns) {
   return renderTerminalPanels(panels, format, columns);
 }
 
-export function renderTerminalPanels(panels, format, columns) {
+function renderTerminalPanels(panels, format, columns) {
   if (format === 'ansi') {
     return panels.map(([title, rows]) => renderAnsiTable(title, rows.map((value) => [value]), columns))
       .join('\n\n') + '\n';

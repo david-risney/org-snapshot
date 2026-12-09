@@ -6,10 +6,11 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { InvalidJsonError, publish, readJson } from './artifact-files.js';
 import { main } from './cli.js';
 import { compareSnapshots, renderReport } from './compare.js';
 import { normalizeConfig } from './config.js';
-import { runGraphQueue } from './graph-batch.js';
+import { retryDelay, runGraphQueue } from './graph-batch.js';
 import { collectPeople } from './graph.js';
 import { validateSnapshot } from './snapshot.js';
 
@@ -44,6 +45,30 @@ async function workspace(t) {
   t.after(() => rm(dir, { recursive: true }));
   return dir;
 }
+
+test('concurrent artifact writers leave one complete file and no scratch files', async (t) => {
+  const dir = await workspace(t);
+  const name = 'same-timestamp.json';
+  const candidates = ['{"capture":"first"}\n', '{"capture":"second"}\n'];
+  const results = await Promise.allSettled(candidates.map((data) => publish(dir, name, data)));
+  const winner = results.findIndex(({ status }) => status === 'fulfilled');
+  assert.notEqual(winner, -1);
+  assert.equal(results[winner].value, join(dir, name));
+  assert.equal(results[1 - winner].status, 'rejected');
+  assert.equal(results[1 - winner].reason.code, 'EEXIST');
+  assert.equal(await readFile(join(dir, name), 'utf8'), candidates[winner]);
+  assert.deepEqual(await readdir(dir), [name]);
+});
+
+test('JSON reads accept a UTF-8 BOM and distinguish parse errors from missing files', async (t) => {
+  const dir = await workspace(t);
+  const path = join(dir, 'settings.json');
+  await assert.rejects(readJson(path), { code: 'ENOENT' });
+  await writeFile(path, '\uFEFF{"report":{"format":"json"}}');
+  assert.deepEqual(await readJson(path), { report: { format: 'json' } });
+  await writeFile(path, '\uFEFF{"report":');
+  await assert.rejects(readJson(path), InvalidJsonError);
+});
 
 test('global and command help resolve distinct pages with either help flag', async () => {
   for (const [command, syntax] of [[undefined, /org-snapshot collect .*--verbose/], ['collect', /--verbose/],
@@ -301,11 +326,15 @@ test('compare selects the two latest complete snapshots by capture time from eit
   await save('m-previous.JSON', 2);
   await save('incomplete.json', 4, { status: 'incomplete' });
   await writeFile(join(folder, 'existing-report.json'), JSON.stringify({ schemaVersion: 1, changes: {} }));
+  const malformed = join(folder, 'malformed.json');
+  await writeFile(malformed, '{broken JSON');
   const explicit = await run(folder, '--format', 'json');
+  assert.match(explicit.stderr, /Skipping malformed JSON file: .*malformed\.json/);
   const report = JSON.parse(await readFile(explicit.stdout.trim(), 'utf8'));
   assert.equal(report.before.capturedAt, time(2));
   assert.equal(report.after.capturedAt, time(3));
   assert.equal(report.changes.added[0].displayName, 'B');
+  await assert.rejects(run(malformed, join(folder, 'a-newest.json')), /Invalid JSON in .*malformed\.json/);
   const automatic = await run();
   assert.match(await readFile(automatic.stdout.trim(), 'utf8'), /Before: 2026-01-02.*\n- After: 2026-01-03/);
 
@@ -321,6 +350,8 @@ test('compare selects the two latest complete snapshots by capture time from eit
   const override = await run('--set', 'snapshot.directory=org-snapshot-output', '--format', 'ascii');
   assert.match(await readFile(override.stdout.trim(), 'utf8'), /Before: 2026-01-02/);
   assert.match(await readFile(override.stdout.trim(), 'utf8'), /After: 2026-01-03/);
+  await save('invalid-snapshot.json', 6, { people: [] });
+  await assert.rejects(run(folder), /Invalid snapshot .*invalid-snapshot\.json: root missing/);
 });
 
 test('help auto-selects ANSI for a terminal and plain text for a pipe, with explicit overrides', async () => {
@@ -638,6 +669,37 @@ test('client credentials retries throttling and refuses pagination outside Graph
   assert.equal(call, 4);
 });
 
+test('collection cancels an unread error response before reporting the HTTP failure', async () => {
+  const config = normalizeConfig(setup, tmpdir());
+  let cancelled = false;
+  await assert.rejects(collectPeople(config, {
+    env: { ORG_SNAPSHOT_GRAPH_TOKEN: 'fake-token' },
+    fetcher: () => new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 403 }),
+  }), /Graph root user lookup: HTTP 403/);
+  assert.equal(cancelled, true);
+});
+
+test('root lookup backs off on malformed Retry-After and cancels the final failed response', async () => {
+  const config = normalizeConfig(setup, tmpdir());
+  const waits = [];
+  let requests = 0;
+  let cancelled = 0;
+  await assert.rejects(collectPeople(config, {
+    env: { ORG_SNAPSHOT_GRAPH_TOKEN: 'fake-token' },
+    wait: (ms) => waits.push(ms),
+    fetcher: (url) => {
+      assert.match(url, /\/users\/[^/]+\?\$select=/);
+      requests++;
+      return new Response(new ReadableStream({ cancel() { cancelled++; } }), {
+        status: 503, headers: { 'Retry-After': '1.5' },
+      });
+    },
+  }), /Graph root user lookup: HTTP 503/);
+  assert.deepEqual(waits, [1000, 2000, 4000]);
+  assert.equal(requests, 4);
+  assert.equal(cancelled, requests);
+});
+
 test('auto-discovery selects the last matching manager and snapshots the pinned root', async (t) => {
   const dir = await workspace(t);
   const config = join(dir, 'settings.json');
@@ -856,4 +918,12 @@ test('retries an outer throttle but rejects an incomplete batch response', async
   assert.deepEqual(consumed, ['/root']);
   assert.equal(trace.at(-1).event, 'abort');
   assert.equal(trace.at(-1).batch, 3);
+});
+
+test('Retry-After distinguishes HTTP dates and seconds from malformed numeric values', () => {
+  assert.equal(retryDelay('1.5', 2), 2000);
+  assert.equal(retryDelay('1, 2', 3), 4000);
+  assert.equal(retryDelay('1', 2), 1000);
+  assert.equal(retryDelay('Wed, 01 Jan 2003 00:00:00 GMT', 2), 0);
+  assert.throws(() => retryDelay('121', 1), /more than two minutes/);
 });

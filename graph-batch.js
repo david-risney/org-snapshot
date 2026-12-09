@@ -6,7 +6,9 @@ export const retryable = (status) => [429, 500, 502, 503, 504].includes(status);
 
 export function retryDelay(header, attempt) {
   const value = header == null ? '' : String(header).trim();
-  const requested = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  // Date.parse also accepts some malformed numeric values, such as '1.5'.
+  const requested = /^\d+$/.test(value) ? Number(value) * 1000
+    : /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(value) ? Date.parse(value) - Date.now() : NaN;
   if (requested > 120_000) throw new Error('Service requested a retry in more than two minutes.');
   return Number.isFinite(requested) ? Math.max(0, requested) : 1000 * 2 ** (attempt - 1);
 }
@@ -38,7 +40,7 @@ export async function runGraphQueue(initial, processResult, {
   let peakQueuedReads = 0;
   let current;
   const reportProgress = () => onProgress?.({
-    readsInFlight: inFlight, batchesInFlight: active.size, queuedReads: ready.length, peakQueuedReads,
+    queuedReads: ready.length, peakQueuedReads,
   });
   const queue = (job) => {
     ready.push(job);

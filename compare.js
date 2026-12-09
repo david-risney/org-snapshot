@@ -1,12 +1,21 @@
-import { personFields } from './graph.js';
+import { agentUserType, personFields } from './directory-profile.js';
 import { renderTerminalReport } from './terminal-report.js';
 import { resolveReportFormat } from './config.js';
 
 const byName = (a, b) => (a.displayName ?? '').localeCompare(b.displayName ?? '') || a.id.localeCompare(b.id);
 const fields = { displayName: 'Name', jobTitle: 'Job title', department: 'Department', email: 'Email', type: 'Graph type' };
 const profileFields = [...personFields, 'email'];
+const objectFields = [...profileFields, 'type'];
 // An absent email field means the snapshot predates email capture.
-const changed = (old, current, field) => old[field] !== undefined && current[field] !== undefined && old[field] !== current[field];
+function appendFieldChanges(updated, fields, old, current, key) {
+  for (const field of fields) {
+    const from = old[field];
+    const to = current[field];
+    if (from !== undefined && to !== undefined && from !== to) {
+      updated.push({ [key]: current, field, from, to });
+    }
+  }
+}
 
 function compareDirectoryObjects(before, after) {
   if (!before || !after) return null;
@@ -23,9 +32,7 @@ function compareDirectoryObjects(before, after) {
       continue;
     }
     if (old.managerId !== object.managerId) moved.push({ old, object });
-    for (const field of [...profileFields, 'type']) {
-      if (changed(old, object, field)) updated.push({ object, field, from: old[field], to: object[field] });
-    }
+    appendFieldChanges(updated, objectFields, old, object, 'object');
   }
   return { added, removed, moved, updated };
 }
@@ -52,9 +59,7 @@ export function compareSnapshots(before, after, groupChanges) {
       continue;
     }
     if (old.managerId !== person.managerId) moved.set(person.id, { old, person });
-    for (const field of profileFields) {
-      if (changed(old, person, field)) updated.push({ person, field, from: old[field], to: person[field] });
-    }
+    appendFieldChanges(updated, profileFields, old, person, 'person');
   }
   for (const person of [...before.people.values()].sort(byName)) {
     if (!after.people.has(person.id)) removed.set(person.id, person);
@@ -167,7 +172,7 @@ export function renderReport(before, after, changes, version, grouping, format) 
   const objects = changes.directoryObjects;
   const notices = [caveat];
   if (objects) {
-    const objectLabel = (object) => `${label(object)} [${object.type === '#microsoft.graph.agentUser' ? 'Agent user' : 'Organizational contact'}]`;
+    const objectLabel = (object) => `${label(object)} [${object.type === agentUserType ? 'Agent user' : 'Organizational contact'}]`;
     sections.push(['Directory object changes', [
       ...objects.added.map((object) => `Added: ${objectLabel(object)} under ${manager(after, object.managerId)}.`),
       ...objects.removed.map((object) => `Removed: ${objectLabel(object)} from under ${manager(before, object.managerId)}.`),

@@ -1,16 +1,12 @@
 import { execFile } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { isId } from './config.js';
+import { hasProfileFields, isNonPersonReportType, orgContactType, personFields, pickProfileFields, userObjectType } from './directory-profile.js';
 import { graphOrigin as origin, retryable, retryDelay, runGraphQueue } from './graph-batch.js';
 
-const properties = ['displayName', 'jobTitle', 'department'];
-export const userObjectType = '#microsoft.graph.user';
-export const isNonPersonReportType = (type) =>
-  type === '#microsoft.graph.orgContact' || type === '#microsoft.graph.agentUser';
-export const personFields = Object.freeze(properties);
-const select = ['id', ...properties, 'mail'].join(',');
+const select = ['id', ...personFields, 'mail'].join(',');
 const email = (entry) => typeof entry.mail === 'string' && entry.mail.trim() ? entry.mail.trim() : null;
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const automaticPersonLimit = 2000;
 const loginOrigin = 'https://login.microsoftonline.com';
 const exec = promisify(execFile);
@@ -30,14 +26,13 @@ async function request(url, options, fetcher, label, wait) {
         throw new Error(`${label}: invalid JSON response.`);
       }
     }
+    await response.body?.cancel();
     if (attempt >= 3 || !retryable(response.status)) {
       const error = new Error(`${label}: HTTP ${response.status}. Check authorization and directory access.`);
       error.status = response.status;
       throw error;
     }
-    const ms = retryDelay(response.headers.get('retry-after'), attempt + 1);
-    await response.body?.cancel();
-    await wait(ms);
+    await wait(retryDelay(response.headers.get('retry-after'), attempt + 1));
   }
 }
 
@@ -136,13 +131,12 @@ function normalizePerson(raw, managerId) {
     throw new Error('Graph returned a non-user object for a user profile.');
   }
   if (!isId(raw?.id) || typeof raw.displayName !== 'string' || !raw.displayName.trim()
-      || !properties.every((field) => Object.hasOwn(raw, field)
-        && (raw[field] === null || typeof raw[field] === 'string'))) {
+      || !hasProfileFields(raw)) {
     throw new Error('Graph user is missing readable profile fields. Check Graph user-read permissions.');
   }
   return {
     id: raw.id.toLowerCase(), managerId, type: userObjectType,
-    ...Object.fromEntries(properties.map((field) => [field, raw[field]])),
+    ...pickProfileFields(raw),
     email: email(raw),
   };
 }
@@ -177,7 +171,7 @@ async function discoverRoot(get, log) {
       log(`Org discovery stopped: no manager found above ${describe(root)}.`);
       throw new Error('No department boundary was found before the top of the manager chain. Set snapshot.rootUserId to choose the scope explicitly.');
     }
-    if (raw?.['@odata.type'] === '#microsoft.graph.orgContact') {
+    if (raw?.['@odata.type'] === orgContactType) {
       throw new Error('Cannot infer a root through an organizational contact. Set snapshot.rootUserId explicitly.');
     }
     const candidate = normalizePerson(raw, null);
@@ -203,13 +197,14 @@ async function discoverRoot(get, log) {
 export async function collectPeople(config, {
   fetcher = fetch, env = process.env, wait, log, onProgress, onStatus,
 } = {}) {
+  const waitForRequest = wait ?? sleep;
   const tenantRef = config.snapshot.tenantId;
-  const tenantId = tenantRef ? await resolveTenant(tenantRef, fetcher, wait ?? sleep) : await azureCliTenant(env);
+  const tenantId = tenantRef ? await resolveTenant(tenantRef, fetcher, waitForRequest) : await azureCliTenant(env);
   if (!tenantRef) log?.('Using the active Azure CLI tenant; set snapshot.tenantId to pin it.');
   onStatus?.('Authenticating');
-  const token = await authorize(config.auth, tenantId, env, fetcher, wait ?? sleep, log, !tenantRef);
+  const token = await authorize(config.auth, tenantId, env, fetcher, waitForRequest, log, !tenantRef);
   const options = { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } };
-  const get = (url, label) => request(url, options, fetcher, label, wait ?? sleep);
+  const get = (url, label) => request(url, options, fetcher, label, waitForRequest);
   const lookup = async (ref) => {
     let raw;
     if (isId(ref) || /^[^\s@]+@[^\s@]+$/u.test(ref)) {
@@ -289,14 +284,14 @@ export async function collectPeople(config, {
       if (nonPerson) {
         directoryObjects.push({
           id, managerId: job.managerId, type,
-          ...Object.fromEntries(properties.map((field) => [field, typeof entry[field] === 'string' ? entry[field] : null])),
+          ...pickProfileFields(entry),
           email: email(entry),
         });
         log?.(`Recorded non-person direct report (${type}) without traversing its reports.`);
         continue;
       }
       discoveredUsers++;
-      if (properties.every((field) => Object.hasOwn(entry, field)) && entry.displayName !== null) {
+      if (personFields.every((field) => Object.hasOwn(entry, field)) && entry.displayName !== null) {
         save(normalizePerson(entry, job.managerId));
       } else {
         enqueue({ kind: 'user-profile', url: `/users/${id}?$select=${select}`, id, managerId: job.managerId });
